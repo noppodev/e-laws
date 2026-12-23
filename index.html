@@ -176,11 +176,23 @@ label{display:block;font-weight:700;margin-bottom:6px}
 .side-navigation a{display:block;padding:8px 11px;font-size:14px}
 .law-document{font-size:17px;line-height:2;overflow-wrap:anywhere}
 .preamble{
-  margin:28px 0;padding:20px;background:#fafafa;
-  border:1px solid var(--border)
+  margin:28px 0 36px;padding:26px 30px;
+  background:#fafafa;border:1px solid var(--border);
+  border-left:4px solid var(--primary)
 }
-.preamble p{margin:0 0 12px}
-.preamble p:last-child{margin-bottom:0}
+.preamble-heading{
+  margin:0 0 18px;padding-bottom:10px;
+  border-bottom:1px solid var(--border);
+  font-size:19px;font-weight:700;letter-spacing:.08em
+}
+.preamble-content{line-height:2.05;overflow-wrap:anywhere}
+.preamble-paragraph,.preamble-sentence{margin:0 0 14px}
+.preamble-paragraph:last-child,.preamble-sentence:last-child{margin-bottom:0}
+.preamble-item{margin:8px 0 8px 1.5em}
+@media print{
+  .preamble{background:#fff;border:1px solid #bbb;border-left:3px solid #555;
+    break-inside:avoid;padding:18px}
+}
 .chapter{margin:42px 0 32px;scroll-margin-top:20px}
 .chapter-title{
   margin:0 0 22px;padding:12px 14px;background:var(--gray);
@@ -505,7 +517,10 @@ function parseLawXml(xmlText) {
     textOf(firstDirect(lawBody, ["LawTitle", "Title"])) ||
     "名称未設定の法令";
 
-  const preambleNode = firstDirect(lawBody, ["Preamble"]);
+  // 前文はLawBody直下にある形式と、ルート直下にある形式の両方を確認する。
+  const preambleNode =
+    firstDirect(lawBody, ["Preamble"]) ||
+    (lawBody !== root ? firstDirect(root, ["Preamble"]) : null);
 
   const provision =
     firstDirect(lawBody, ["MainProvision"]) || lawBody;
@@ -623,8 +638,9 @@ function parseLawXml(xmlText) {
       children: readStructure(element)
     }));
 
+  // 前文は混在コンテンツ（文章と子要素が交互に現れる構造）を保持して解析する。
   const preamble = preambleNode
-    ? [...preambleNode.children].map(parseXmlNode)
+    ? [...preambleNode.childNodes].map(parsePreambleContent).filter(Boolean)
     : [];
 
   function countArticles(nodes) {
@@ -1050,15 +1066,88 @@ function renderPreamble(nodes) {
   if (!nodes || !nodes.length) return "";
 
   const body = nodes
-    .map((node, index) => renderTextNode(node, `preamble-${index}`))
+    .map((node, index) =>
+      renderPreambleContent(node, `preamble-${index}`)
+    )
     .join("");
 
   if (!body.trim()) return "";
 
   return `
     <section class="preamble" aria-label="前文">
-      ${body}
+      <h2 class="preamble-heading">前文</h2>
+      <div class="preamble-content">${body}</div>
     </section>`;
+}
+
+/* 前文専用パーサー：XML内の文章・要素の順序を保持する */
+function parsePreambleContent(node) {
+  if (node.nodeType === Node.TEXT_NODE) {
+    const value = node.nodeValue || "";
+    return value.trim() ? { kind: "text", value } : null;
+  }
+
+  if (node.nodeType !== Node.ELEMENT_NODE) return null;
+
+  return {
+    kind: "element",
+    tag: node.localName,
+    num: attr(node, "Num"),
+    label: attr(node, "Label"),
+    title: textOf(firstDirect(node, [
+      "ItemTitle", "ParagraphNum", "PreambleLabel"
+    ])),
+    children: [...node.childNodes]
+      .map(parsePreambleContent)
+      .filter(Boolean)
+  };
+}
+
+function renderPreambleContent(node, path = "preamble") {
+  if (!node) return "";
+
+  if (node.kind === "text") {
+    return escapeHtml(node.value).replace(/\r\n|\r|\n/g, "<br>");
+  }
+
+  const tag = node.tag || "";
+  const children = (node.children || [])
+    .map((child, index) =>
+      renderPreambleContent(child, `${path}-${index}`)
+    )
+    .join("");
+
+  // 見出し・番号要素は本文中に重複表示しない。
+  if ([
+    "ParagraphNum", "ItemTitle", "PreambleLabel",
+    "ArticleTitle", "ChapterTitle", "SectionTitle",
+    "PartTitle", "SubsectionTitle", "DivisionTitle"
+  ].includes(tag)) {
+    return "";
+  }
+
+  // 文書構造上のブロック要素。
+  if ([
+    "PreambleSentence", "Paragraph", "Sentence",
+    "ParagraphSentence", "Item", "Subitem",
+    "Column", "TableStruct", "Table", "FigStruct"
+  ].includes(tag)) {
+    const className = tag === "Paragraph" ? "preamble-paragraph" :
+      tag === "Item" || tag === "Subitem" ? "preamble-item" :
+      "preamble-sentence";
+    return `<div class="${className}">${children}</div>`;
+  }
+
+  // ルビ・引用などのインライン要素は順序を保って表示。
+  if ([
+    "Ruby", "Rt", "QuoteStruct", "Sup", "Sub",
+    "Emphasis", "Underline", "Line"
+  ].includes(tag)) {
+    return `<span>${children}</span>`;
+  }
+
+  // 未知の要素も内容を捨てず、子要素を再帰的に表示する。
+  return children;
 }
 
 /* 目次・本文のIDを共通化 */
